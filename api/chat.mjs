@@ -34,7 +34,7 @@ async function handler(req) {
     body=JSON.parse(raw);
   } catch {return json(400,{error:'bad_request'})}
   if(!body||typeof body!=='object')return json(400,{error:'bad_request'});
-  const model=env('OPENAI_MODEL')||'gpt-6-luna';
+  const model=(env('OPENAI_MODEL')||'').trim()||'gpt-5.4-mini';
   if(body.action==='check')return json(200,{configured:true});
   const probe=body.action==='probe';
   if(!probe){
@@ -50,17 +50,25 @@ async function handler(req) {
       headers:{Authorization:'Bearer '+apiKey,'Content-Type':'application/json'},
       signal:AbortSignal.timeout(30000),
       body:JSON.stringify({
-        model,store:false,reasoning:{effort:'none'},max_output_tokens:probe?24:350,
-        instructions:probe?'Reply with OK only.':core+' Selected language: '+language+'. Preferred tone: '+tone+'.',
-        input:probe?'Connection test.':body.messages.map(m=>({role:m.role,content:m.content}))
+        model,store:false,max_output_tokens:512,
+        ...(probe ? { input:'Reply with OK only.' } : {
+          instructions:core+' Selected language: '+language+'. Preferred tone: '+tone+'.',
+          input:body.messages.map(m=>({role:m.role,content:m.content}))
+        })
       })
     });
     if(!request.ok){
       const status=request.status;
       // Classify OpenAI errors without logging or exposing the original message,
       // credentials, request bodies or any personally identifying information.
-      let code='';
-      try {const d=await request.json();code=String(d?.error?.code||d?.error?.type||'')}catch{}
+      let code='',param='';
+      try {
+        const d=await request.json();
+        code=String(d?.error?.code||d?.error?.type||'');
+        const field=String(d?.error?.param||'');
+        // Only safe, recognized API field names may be logged.
+        if(/^(model|reasoning(?:\.effort)?|max_output_tokens|instructions|input|store|temperature|top_p|text|messages)$/.test(field))param=field;
+      }catch{}
       let error='provider_error';
       if(code==='insufficient_quota'||code==='billing_hard_limit_reached'||code==='billing_not_active')error='provider_quota';
       else if(code==='model_not_found'||code==='model_not_available'||status===404)error='provider_model';
@@ -69,11 +77,16 @@ async function handler(req) {
       else if(status===429)error='provider_limit';
       else if(status===400||status===422)error='provider_request';
       else if(status>=500)error='provider_unavailable';
-      console.warn('DearYou AI diagnostic:',error,'HTTP',status);
-      return json(error==='provider_limit'?429:502,{error,provider_status:status});
+      // Never log provider error messages, API keys, submitted text or access codes.
+      const safeCode=/^[a-z][a-z0-9_]{0,79}$/.test(code)?code:'unknown';
+      const safeModel=/^[a-zA-Z0-9._:-]{1,100}$/.test(model)?model:'unknown';
+      const rawId=request.headers.get('x-request-id')||'';
+      const requestId=/^req_[a-zA-Z0-9_-]{1,120}$/.test(rawId)?rawId:'';
+      console.warn('DearYou AI v2 diagnostic:',JSON.stringify({error,status,code:safeCode,param,model:safeModel,requestId,action:probe?'probe':'chat'}));
+      return json(error==='provider_limit'?429:502,{error,provider_status:status,provider_code:safeCode,provider_param:param});
     }
     const data=await request.json();
-    const reply=(data.output||[]).flatMap(o=>o.type==='message'?(o.content||[]):[]).filter(c=>c.type==='output_text').map(c=>c.text).join('\n').trim();
+    const reply=(data.output||[]).flatMap(o=>o.type==='message'?(o.content||[]):[]).filter(c=>c.type==='output_text'||c.type==='refusal').map(c=>c.type==='refusal'?c.refusal:c.text).filter(t=>typeof t==='string').join('\n').trim();
     if(!reply){console.warn('DearYou AI diagnostic: empty_response');return json(502,{error:'empty_response'});}
     if(probe)return json(200,{configured:true,verified:true});
     return json(200,{reply});
