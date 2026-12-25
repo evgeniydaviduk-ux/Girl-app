@@ -1,0 +1,7 @@
+{
+  "name": "dearyou-vercel",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Dear You: static mini app and private AI test endpoint"
+}
